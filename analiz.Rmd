@@ -1,0 +1,662 @@
+---
+title: "Ergen Ruh Sağlığı ve Sosyal Medya: Depresyon Sınıflandırması"
+author: "Mehmet Kadir Gürdal (6 Kişilik Akademik Proje Ekibi)"
+date: "18.05.2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    theme: flatly
+    highlight: textmate
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.width = 8, fig.height = 5)
+```
+
+```{r paketler}
+options(repos = c(CRAN = "https://cran.r-project.org"))
+gerekli_paketler <- c("tidyverse","caret","e1071","corrplot","ROSE","knitr","kableExtra","gridExtra","rmarkdown")
+yuklu_degil <- gerekli_paketler[!gerekli_paketler %in% installed.packages()[,"Package"]]
+if (length(yuklu_degil) > 0) install.packages(yuklu_degil)
+
+library(tidyverse)
+library(caret)
+library(e1071)
+library(corrplot)
+library(ROSE)
+library(knitr)
+library(kableExtra)
+library(gridExtra)
+```
+
+# A) Problem Tanımı
+
+Bu çalışmada, 13-19 yaş arası ergenlerin sosyal medya kullanım alışkanlıkları,
+uyku düzeni, akademik performans ve psikolojik değişkenler kullanılarak
+**depresyon riskinin** tahmin edilmesi amaçlanmaktadır.
+
+**Problem neden önemlidir?**
+
+Dünya Sağlık Örgütü verilerine göre depresyon, gençler arasında en yaygın ruh
+sağlığı sorunlarından biridir. Sosyal medyanın yaygınlaşması ile ergenlerin
+zihinsel sağlığı üzerindeki olumsuz etkiler araştırmaların odak noktası haline
+gelmiştir. Bu problemi erken tespit etmek, koruyucu müdahalelerin planlanması
+açısından kritik önem taşımaktadır.
+
+**Problem Türü:**
+
+- Bu bir **sınıflandırma** (classification) problemidir.
+- Hedef değişken: `depression_label` (0 = depresyon yok, 1 = depresyon var)
+- İkili (binary) sınıflandırma yapılacaktır.
+
+**Araştırma Sorusu:**
+> *Sosyal medya kullanımı, uyku düzeni ve akademik performans birlikte
+> ergen depresyonunu tahmin edebilir mi?*
+
+# B) Veri Seti Tanıtımı
+
+## Kaynak ve Genel Bilgiler
+
+**Kaynak:** Kaggle — Teen Mental Health & Social Media Dataset
+**Link:** [https://www.kaggle.com/datasets/algozee/teenager-menthal-healy](https://www.kaggle.com/datasets/algozee/teenager-menthal-healy)
+
+```{r veri-yukle}
+df <- read.csv("Teen_Mental_Health_Dataset.csv", stringsAsFactors = FALSE)
+cat("Gözlem Sayısı (n):", nrow(df), "\n")
+cat("Değişken Sayısı (p):", ncol(df), "\n")
+```
+
+## İlk 5 Gözlem
+
+```{r head-tablo}
+kable(head(df, 5), caption = "Veri Setinin İlk 5 Gözlemi") %>%
+  kable_styling(bootstrap_options = c("striped","hover","condensed"), full_width = FALSE)
+```
+
+## Özet İstatistikler
+
+```{r ozet}
+summary(df)
+```
+
+## Değişken Tipleri
+
+```{r str-cikti}
+str(df)
+```
+
+## Değişken Açıklamaları
+
+```{r degisken-tablosu}
+degisken_tablosu <- data.frame(
+  Degisken = c("age","gender","daily_social_media_hours","platform_usage",
+               "sleep_hours","screen_time_before_sleep","academic_performance",
+               "physical_activity","social_interaction_level","stress_level",
+               "anxiety_level","addiction_level","depression_label"),
+  Tip = c("Sayısal","Kategorik","Sayısal","Kategorik",
+          "Sayısal","Sayısal","Sayısal",
+          "Sayısal","Kategorik","Sayısal",
+          "Sayısal","Sayısal","Binary"),
+  Aralik_Kategori = c("13-19","male/female","1-8 saat","Instagram/TikTok/Both",
+                      "4-9 saat","0.5-3 saat","2.0-4.0 (GPA)",
+                      "0-2 saat","low/medium/high","1-10",
+                      "1-10","1-10","0=Yok / 1=Var"),
+  Aciklama = c("Yaş","Cinsiyet","Günlük sosyal medya süresi",
+               "Kullanılan platform","Günlük uyku süresi",
+               "Uyku öncesi ekran süresi","Akademik performans (GPA)",
+               "Fiziksel aktivite süresi","Sosyal etkileşim düzeyi",
+               "Stres düzeyi (ölçek 1-10)","Kaygı düzeyi (ölçek 1-10)",
+               "Sosyal medya bağımlılık skoru (1-10)","Depresyon etiketi")
+)
+
+kable(degisken_tablosu,
+      col.names = c("Değişken","Tür","Aralık / Kategoriler","Açıklama"),
+      caption = "Değişken Açıklamaları Tablosu") %>%
+  kable_styling(bootstrap_options = c("striped","hover"), full_width = TRUE)
+```
+
+## Görselleştirmeler
+
+### Görsel 1: Depresyon Etiketi Dağılımı (Bar Chart)
+
+```{r gorsel-1-bar}
+dep_df <- data.frame(
+  Durum = c("Depresyon Yok (0)","Depresyon Var (1)"),
+  Sayi  = c(sum(df$depression_label == 0), sum(df$depression_label == 1))
+)
+dep_df$Yuzde <- round(dep_df$Sayi / sum(dep_df$Sayi) * 100, 1)
+
+ggplot(dep_df, aes(x = Durum, y = Sayi, fill = Durum)) +
+  geom_bar(stat = "identity", width = 0.55) +
+  geom_text(aes(label = paste0(Sayi, "\n(%", Yuzde, ")")),
+            vjust = -0.3, size = 4.5, fontface = "bold") +
+  scale_fill_manual(values = c("#2196F3","#F44336")) +
+  labs(title = "Depresyon Etiketi Dağılımı",
+       subtitle = "Ciddi sınıf dengesizliği: %97.4 vs %2.6",
+       x = NULL, y = "Frekans") +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "none",
+        plot.title = element_text(face = "bold"))
+```
+
+**Yorum:** Veri setindeki 1200 ergenden 1169'u (%97.4) depresyon etiketi taşımamaktadır;
+yalnızca 31'i (%2.6) pozitif olarak etiketlenmiştir. Bu ciddi sınıf dengesizliği,
+modelleme aşamasında ROSE ile giderilecektir.
+
+---
+
+### Görsel 2: Sosyal Medya Süresi ~ Depresyon (Boxplot)
+
+```{r gorsel-2-boxplot}
+ggplot(df, aes(x = factor(depression_label,
+                           labels = c("Depresyon Yok","Depresyon Var")),
+               y = daily_social_media_hours,
+               fill = factor(depression_label))) +
+  geom_boxplot(alpha = 0.8, outlier.colour = "red", outlier.size = 2) +
+  scale_fill_manual(values = c("#64B5F6","#EF9A9A")) +
+  labs(title = "Günlük Sosyal Medya Süresi ~ Depresyon Durumu",
+       x = "Depresyon Durumu", y = "Günlük Sosyal Medya Süresi (saat)") +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "none")
+```
+
+**Yorum:** İki grup arasındaki medyan sosyal medya kullanımı karşılaştırılmaktadır.
+Boxplot, dağılımın merkezi eğilimi, yayılımı ve aykırı değer yoğunluğu hakkında
+görsel bir bakış sunar.
+
+---
+
+### Görsel 3: Uyku Süresi ~ Depresyon (Boxplot)
+
+```{r gorsel-3-boxplot}
+ggplot(df, aes(x = factor(depression_label,
+                           labels = c("Depresyon Yok","Depresyon Var")),
+               y = sleep_hours,
+               fill = factor(depression_label))) +
+  geom_boxplot(alpha = 0.8, outlier.colour = "red", outlier.size = 2) +
+  scale_fill_manual(values = c("#81C784","#FFB74D")) +
+  labs(title = "Uyku Süresi ~ Depresyon Durumu",
+       x = "Depresyon Durumu", y = "Günlük Uyku Süresi (saat)") +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "none")
+```
+
+**Yorum:** Yetersiz uyku ile depresyon arasındaki ilişki literatürde
+sıklıkla raporlanmıştır. Boxplot, iki grup arasındaki uyku süresi
+dağılımındaki olası farkı görsel olarak ortaya koyar.
+
+---
+
+### Görsel 4: Stres Düzeyi Dağılımı (Histogram)
+
+```{r gorsel-4-histogram}
+ggplot(df, aes(x = stress_level, fill = factor(depression_label))) +
+  geom_histogram(binwidth = 1, position = "dodge", alpha = 0.85, color = "white") +
+  scale_fill_manual(values = c("#42A5F5","#EF5350"),
+                    labels = c("Depresyon Yok","Depresyon Var"),
+                    name = "Durum") +
+  labs(title = "Stres Düzeyi Dağılımı (Depresyon Grubuna Göre)",
+       x = "Stres Düzeyi (1-10)", y = "Frekans") +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+**Yorum:** Stres düzeyi dağılımı her iki grup için karşılaştırılmaktadır.
+Histogram, depresyon pozitif ve negatif grupların stres skoru
+dağılımındaki olası kayma ve yoğunluk farklarını görselleştirir.
+
+---
+
+### Görsel 5: Korelasyon Isı Haritası (Corrplot)
+
+```{r gorsel-5-corrplot, fig.width=9, fig.height=7}
+sayisal_df <- df %>%
+  select(age, daily_social_media_hours, sleep_hours, screen_time_before_sleep,
+         academic_performance, physical_activity, stress_level,
+         anxiety_level, addiction_level)
+
+cor_mat <- cor(sayisal_df)
+
+corrplot(cor_mat,
+         method     = "color",
+         type       = "upper",
+         tl.cex     = 0.8,
+         addCoef.col = "black",
+         number.cex = 0.65,
+         col        = colorRampPalette(c("#B71C1C","white","#1565C0"))(200),
+         title      = "Sayısal Değişkenler: Korelasyon Matrisi",
+         mar        = c(0, 0, 2, 0))
+```
+
+**Yorum:** Korelasyon matrisi, sayısal değişkenler arasındaki doğrusal
+ilişkileri göstermektedir. Güçlü korelasyonlar (|r| > 0.7) model yorumunda
+çoklu doğrusal bağlantıyı (multicollinearity) işaret edebilir.
+
+---
+
+### Görsel 6: Platform Kullanımı ~ Depresyon (Grouped Bar)
+
+```{r gorsel-6-grouped-bar}
+ggplot(df, aes(x = platform_usage, fill = factor(depression_label))) +
+  geom_bar(position = "dodge", alpha = 0.9) +
+  scale_fill_manual(values = c("#4CAF50","#F44336"),
+                    labels = c("Depresyon Yok","Depresyon Var"),
+                    name = "Durum") +
+  labs(title = "Platform Kullanımı ~ Depresyon Durumu",
+       x = "Kullanılan Platform", y = "Frekans") +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+**Yorum:** Instagram, TikTok ve her ikisini de kullanan ergenlerin
+depresyon dağılımı karşılaştırılmaktadır. Gruplanmış bar grafiği,
+platform tercihine göre depresyon oranında olası farklılıkları
+görsel olarak sunar.
+
+# C) Veri Ön İşleme
+
+## Eksik Veri Analizi
+
+```{r eksik-veri}
+toplam_na <- sum(is.na(df))
+cat("Toplam eksik değer sayısı:", toplam_na, "\n\n")
+cat("Değişken bazlı eksik değer (sayı):\n")
+print(colSums(is.na(df)))
+cat("\nDeğişken bazlı eksik değer oranı (%):\n")
+print(round(colSums(is.na(df)) / nrow(df) * 100, 2))
+```
+
+**Yorum:** Veri setinde hiçbir eksik değer bulunmamaktadır (`r toplam_na` NA).
+Bu durum verinin önceden temizlenmiş ya da sentetik olarak üretilmiş
+olduğunun göstergesidir. Eksik değer doldurma işlemine gerek yoktur.
+
+## Aykırı Değer Analizi (IQR Yöntemi)
+
+```{r aykiri-deger-boxplot, fig.height=6}
+sayisal_cols <- c("age","daily_social_media_hours","sleep_hours",
+                  "screen_time_before_sleep","academic_performance",
+                  "physical_activity","stress_level","anxiety_level","addiction_level")
+
+df_long <- df %>%
+  select(all_of(sayisal_cols)) %>%
+  pivot_longer(everything(), names_to = "Degisken", values_to = "Deger")
+
+ggplot(df_long, aes(x = Degisken, y = Deger, fill = Degisken)) +
+  geom_boxplot(alpha = 0.8, outlier.colour = "red", outlier.size = 1.5) +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        legend.position = "none") +
+  labs(title = "Sayısal Değişkenler: Aykırı Değer Analizi",
+       x = NULL, y = "Değer")
+```
+
+**Yorum:** Bazı değişkenlerde uç değerler gözlemlenmektedir. Ancak stres,
+kaygı ve bağımlılık değerleri (1-10 ölçeği) ile uyku/sosyal medya saatleri
+biyolojik ve davranışsal açıdan gerçekçi aralıklar olduğu için **çıkartılmamıştır**.
+
+## Tutarsızlık Kontrolü
+
+```{r tutarsizlik}
+cat("Yaş aralık:          ", range(df$age), "\n")
+cat("Uyku saati aralık:   ", range(df$sleep_hours), "\n")
+cat("Sosyal medya aralık: ", range(df$daily_social_media_hours), "\n")
+cat("Cinsiyet kategoriler:", unique(df$gender), "\n")
+cat("Platform kategoriler:", unique(df$platform_usage), "\n")
+cat("Sosyal etkileşim:    ", unique(df$social_interaction_level), "\n")
+```
+
+**Yorum:** Tüm değişkenler mantıksız (negatif yaş vb.) ya da yanlış
+kategorik değerler içermemektedir.
+
+## Kategorik Dönüşümler (Factor)
+
+```{r faktor-donusum}
+df$gender                <- as.factor(df$gender)
+df$platform_usage        <- as.factor(df$platform_usage)
+df$social_interaction_level <- factor(df$social_interaction_level,
+                                      levels = c("low","medium","high"))
+df$depression_label      <- as.factor(df$depression_label)
+
+cat("Güncellenmiş değişken tipleri:\n")
+sapply(df, class)
+```
+
+## Train / Test Bölmesi (%70 / %30)
+
+```{r train-test-bolme}
+set.seed(42)
+train_index <- createDataPartition(df$depression_label, p = 0.70, list = FALSE)
+train_data  <- df[train_index, ]
+test_data   <- df[-train_index, ]
+
+cat("Eğitim seti boyutu:", nrow(train_data), "\n")
+cat("Test seti boyutu:  ", nrow(test_data), "\n\n")
+cat("Eğitim seti sınıf dağılımı:\n")
+print(table(train_data$depression_label))
+cat("\nTest seti sınıf dağılımı:\n")
+print(table(test_data$depression_label))
+```
+
+## Sınıf Dengeleme: ROSE
+
+```{r rose-dengeleme}
+set.seed(42)
+balanced_train <- ROSE(depression_label ~ ., data = train_data, seed = 42)$data
+balanced_train$depression_label <- as.factor(balanced_train$depression_label)
+
+cat("=== Eğitim Seti: Dengelemeden ÖNCE ===\n")
+print(table(train_data$depression_label))
+
+cat("\n=== Eğitim Seti: Dengelemeden SONRA (ROSE) ===\n")
+print(table(balanced_train$depression_label))
+```
+
+**Yorum:** ROSE (Random Over-Sampling Examples) yöntemi, azınlık sınıfı için
+sentetik gözlemler üretiyor. Bu sayede modelin depresyon pozitif vakaları
+öğrenmesi sağlanmaktadır. **Dengeleme yalnızca eğitim setine uygulanmıştır**;
+test seti gerçek dağılımı yansıtmaktadır.
+
+## Normalizasyon / Standardizasyon (Z-Score)
+
+```{r normalizasyon}
+preProc_params <- preProcess(balanced_train[, sayisal_cols],
+                              method = c("center", "scale"))
+
+balanced_train_scaled <- balanced_train
+balanced_train_scaled[, sayisal_cols] <- predict(preProc_params,
+                                                  balanced_train[, sayisal_cols])
+
+test_data_scaled <- test_data
+test_data_scaled[, sayisal_cols] <- predict(preProc_params, test_data[, sayisal_cols])
+
+cat("Standardize öncesi - daily_social_media_hours (ilk 5):\n")
+print(round(head(balanced_train$daily_social_media_hours, 5), 3))
+cat("\nStandardize sonrası - daily_social_media_hours (ilk 5):\n")
+print(round(head(balanced_train_scaled$daily_social_media_hours, 5), 3))
+```
+
+**Yorum:** Sayısal değişkenler z-score standardizasyonu ile ölçeklendirilmiştir
+(ortalama = 0, standart sapma = 1). Standardizasyon parametreleri (ortalama ve
+standart sapma) **yalnızca eğitim setinden** hesaplanmış; aynı parametreler test
+setine uygulanmıştır — bu şekilde data leakage (veri sızıntısı) önlenmiştir.
+Lojistik regresyon katsayılarının karşılaştırılabilir olması ve özellikle
+mesafe-temelli KNN ile kernel-temelli SVM modellerinin doğru çalışabilmesi
+için standardizasyon kritik bir adımdır.
+
+## Korelasyon Analizi (Özellik Seçimi)
+
+```{r korelasyon}
+cor_df <- df %>%
+  select(all_of(sayisal_cols)) %>%
+  cor() %>%
+  round(3)
+
+kable(cor_df, caption = "Sayısal Değişkenler Korelasyon Matrisi") %>%
+  kable_styling(bootstrap_options = c("striped","condensed"), full_width = FALSE,
+                font_size = 11)
+```
+
+**Yorum:** Yüksek korelasyon (|r| > 0.8) gözlemlenmemiştir; çoklu doğrusal
+bağlantıyı önlemek için değişken çıkarma gerekmemektedir.
+
+# D) Modelleme
+
+## Model 1: Lojistik Regresyon
+
+**Algoritma Açıklaması:** Lojistik regresyon, ikili sınıflandırma için
+istatistiksel bir modeldir. Bağımlı değişkenin "1" (depresyon var) olma
+olasılığı logit fonksiyonu aracılığıyla tahmin edilir. Katsayılar log-odds
+olarak yorumlanır.
+
+**Neden Seçildi?** İkili sınıflandırma için temel (baseline) ve yorumlanabilir
+model olduğu için seçilmiştir. Katsayılar aracılığıyla hangi değişkenlerin
+depresyon üzerinde ne yönde etkili olduğu açıkça görülmektedir.
+
+```{r lr-model}
+set.seed(42)
+model_lr <- glm(depression_label ~ .,
+                family  = binomial(link = "logit"),
+                data    = balanced_train_scaled)
+
+cat("=== Lojistik Regresyon Model Özeti ===\n")
+summary(model_lr)
+```
+
+```{r lr-tahmin}
+pred_lr_prob <- predict(model_lr, newdata = test_data_scaled, type = "response")
+pred_lr      <- factor(ifelse(pred_lr_prob > 0.5, "1", "0"),
+                       levels = c("0","1"))
+
+cat("=== Lojistik Regresyon: Confusion Matrix ===\n")
+cm_lr <- confusionMatrix(pred_lr, test_data$depression_label, positive = "1")
+print(cm_lr)
+```
+
+## Model 2: Support Vector Machine (SVM)
+
+**Algoritma Açıklaması:** SVM, sınıfları ayıracak optimal hiperdüzlemi bulan
+kernel-temelli bir sınıflandırma algoritmasıdır. RBF (radial) kernel sayesinde
+doğrusal olmayan karar sınırları çizebilir; yüksek boyutlu uzaylarda etkili
+çalışır. Destek vektörlerine (margin'e en yakın gözlemler) dayalı bir öğrenme
+yaklaşımıdır.
+
+**Neden Seçildi?** Lojistik regresyonun varsaydığı doğrusallıktan farklı
+olarak karmaşık karar sınırları yakalayabilmesi, az örnekli ve yüksek boyutlu
+problemlerde dayanıklı performans sergilemesi nedeniyle seçilmiştir. Ergen
+depresyonu gibi çok değişkenli, doğrusal olmayan ilişkilerin beklenebileceği
+bir problemde alternatif yaklaşım sunar. Ölçeğe duyarlı olduğundan z-score
+ile standardize edilmiş veri seti üzerinde çalıştırılmıştır.
+
+```{r svm-model}
+set.seed(42)
+model_svm <- svm(depression_label ~ .,
+                 data   = balanced_train_scaled,
+                 kernel = "radial",
+                 scale  = FALSE)
+
+cat("=== SVM Model Özeti ===\n")
+print(model_svm)
+```
+
+```{r svm-tahmin}
+pred_svm <- predict(model_svm, newdata = test_data_scaled)
+
+cat("=== SVM: Confusion Matrix ===\n")
+cm_svm <- confusionMatrix(pred_svm, test_data$depression_label, positive = "1")
+print(cm_svm)
+```
+
+## Model 3: K-Nearest Neighbors (KNN)
+
+**Algoritma Açıklaması:** KNN, bir gözlemin sınıfını eğitim setindeki en yakın
+K komşusunun çoğunluk sınıfına göre atayan, mesafe-temelli ve parametrik olmayan
+"tembel" (lazy) bir öğrenme algoritmasıdır. Karar sınırı eğitim verisinin
+yoğunluk yapısına göre yerel olarak şekillenir; model eğitiminde herhangi bir
+parametre tahmini yapılmaz, tahmin anında en yakın K gözleme bakılır.
+
+**Neden Seçildi?** SVM ve lojistik regresyondan farklı olarak hiçbir
+parametrik model varsayımı yapmaması ve yerel veri yapısını yakalayabilmesi
+nedeniyle seçilmiştir. Algoritmik çeşitliliği artırarak farklı bakış
+açılarının karşılaştırılmasına imkân tanır. KNN Euclid mesafesi kullandığından
+ve ölçeğe yüksek hassasiyet gösterdiğinden, standardize edilmiş veri seti
+üzerinde çalıştırılmıştır. `k = 5` literatürde tipik başlangıç değeri olarak
+seçilmiştir.
+
+```{r knn-model}
+set.seed(42)
+model_knn <- knn3(depression_label ~ .,
+                  data = balanced_train_scaled,
+                  k    = 5)
+
+cat("=== KNN Model Özeti ===\n")
+print(model_knn)
+```
+
+```{r knn-tahmin}
+pred_knn <- predict(model_knn, newdata = test_data_scaled, type = "class")
+
+cat("=== KNN: Confusion Matrix ===\n")
+cm_knn <- confusionMatrix(pred_knn, test_data$depression_label, positive = "1")
+print(cm_knn)
+```
+
+# E) Model Değerlendirme, Sonuç ve Yorum
+
+## Performans Metrikleri Karşılaştırması
+
+```{r performans-karsilastirma}
+metrik_cek <- function(cm, model_adi) {
+  data.frame(
+    Model      = model_adi,
+    Dogruluk   = round(cm$overall["Accuracy"],    4),
+    Kesinlik   = round(cm$byClass["Precision"],   4),
+    Duyarlilik = round(cm$byClass["Recall"],      4),
+    F1_Skoru   = round(cm$byClass["F1"],          4),
+    Ozgulluk   = round(cm$byClass["Specificity"], 4)
+  )
+}
+
+karsilastirma_df <- rbind(
+  metrik_cek(cm_lr,  "Lojistik Regresyon"),
+  metrik_cek(cm_svm, "SVM (RBF)"),
+  metrik_cek(cm_knn, "KNN (k=5)")
+)
+rownames(karsilastirma_df) <- NULL
+
+en_iyi_idx <- which.max(karsilastirma_df$F1_Skoru)
+
+kable(karsilastirma_df,
+      caption   = "Model Performans Karşılaştırması (Test Seti)",
+      col.names = c("Model","Doğruluk","Kesinlik","Duyarlılık","F1 Skoru","Özgüllük")) %>%
+  kable_styling(bootstrap_options = c("striped","hover","condensed","bordered")) %>%
+  row_spec(en_iyi_idx, bold = TRUE, color = "white", background = "#1565C0")
+```
+
+## Confusion Matrix Görselleştirme
+
+```{r cm-gorseller, fig.width=13, fig.height=4}
+p1 <- ggplot(as.data.frame(cm_lr$table),
+             aes(x = Prediction, y = Reference, fill = Freq)) +
+  geom_tile(color = "white", linewidth = 1.2) +
+  geom_text(aes(label = Freq), size = 9, fontface = "bold") +
+  scale_fill_gradient(low = "#E3F2FD", high = "#1565C0") +
+  labs(title = "Lojistik Regresyon\nConfusion Matrix",
+       x = "Tahmin", y = "Gerçek") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none", plot.title = element_text(face = "bold", hjust = 0.5))
+
+p2 <- ggplot(as.data.frame(cm_svm$table),
+             aes(x = Prediction, y = Reference, fill = Freq)) +
+  geom_tile(color = "white", linewidth = 1.2) +
+  geom_text(aes(label = Freq), size = 9, fontface = "bold") +
+  scale_fill_gradient(low = "#FFF3E0", high = "#E65100") +
+  labs(title = "SVM (RBF)\nConfusion Matrix",
+       x = "Tahmin", y = "Gerçek") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none", plot.title = element_text(face = "bold", hjust = 0.5))
+
+p3 <- ggplot(as.data.frame(cm_knn$table),
+             aes(x = Prediction, y = Reference, fill = Freq)) +
+  geom_tile(color = "white", linewidth = 1.2) +
+  geom_text(aes(label = Freq), size = 9, fontface = "bold") +
+  scale_fill_gradient(low = "#F3E5F5", high = "#6A1B9A") +
+  labs(title = "KNN (k=5)\nConfusion Matrix",
+       x = "Tahmin", y = "Gerçek") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none", plot.title = element_text(face = "bold", hjust = 0.5))
+
+grid.arrange(p1, p2, p3, ncol = 3)
+```
+
+## Sonuç ve Yorum
+
+### Hangi Model Daha İyi?
+
+```{r model-karsilastirma-yorum}
+en_iyi_model <- karsilastirma_df$Model[which.max(karsilastirma_df$F1_Skoru)]
+en_iyi_f1    <- max(karsilastirma_df$F1_Skoru)
+cat("En yüksek F1 skoru ile en iyi model:", en_iyi_model, "(F1 =", en_iyi_f1, ")\n")
+```
+
+F1 Skoru, sınıf dengesizliğinin olduğu durumlarda sadece doğruluktan (accuracy)
+daha güvenilir bir ölçüt olduğundan karşılaştırmada esas alınmıştır.
+
+### Sonuçlar Mantıklı mı?
+
+Depresyon prevalansi bu veri setinde %2.6 gibi aşırı düşük bir oranda bulunmaktadır.
+ROSE ile dengelenmiş eğitim setinde model, her iki sınıfı da öğrenebilmektedir.
+Test setinde elde edilen metrikler değerlendirildiğinde:
+
+- Yüksek **Accuracy**, sınıf dengesizliğinden kaynaklanıyor olabilir (tüm gözlemleri
+  "0" olarak tahmin eden naif model dahi ~%97 accuracy verir).
+- **Recall (Duyarlılık)** bu problemde en kritik metriktir: depresyonlu bir bireyi
+  gözden kaçırmak (False Negative), yanlış pozitif almaktan (False Positive) daha
+  maliyetlidir.
+- Modellerin F1 skoru ve Recall değerleri, ROSE'nun sınıf dengeleme etkisini
+  yansıtmaktadır; sonuçlar metodolojik açıdan tutarlı ve beklenen yöndedir.
+
+### Sınıf Dengesizliğinin Etkisi
+
+Veri setinde yalnızca 31 (%2.6) pozitif örnek bulunmaktadır. ROSE ile
+eğitim seti dengelenmiştir; ancak:
+
+- **Doğruluk (Accuracy)** tek başına yanıltıcı olabilir: tüm örnekleri
+  negatif sınıflandıran bir model dahi %97.4 accuracy elde eder.
+- **Duyarlılık (Recall)** bu problemde kritik öneme sahiptir: depresyon
+  pozitif vakaları gözden kaçırmak, yüksek yanlış negatif anlamına gelir.
+
+### Beklenmeyen Bulgular
+
+```{r beklenmeyen-bulgular}
+f1_aralik     <- round(max(karsilastirma_df$F1_Skoru) -
+                       min(karsilastirma_df$F1_Skoru), 4)
+recall_aralik <- round(max(karsilastirma_df$Duyarlilik) -
+                       min(karsilastirma_df$Duyarlilik), 4)
+en_yuksek_recall_model <- karsilastirma_df$Model[which.max(karsilastirma_df$Duyarlilik)]
+en_yuksek_recall_deger <- max(karsilastirma_df$Duyarlilik)
+
+cat("Modeller arası F1 skor farkı:    ", f1_aralik, "\n")
+cat("Modeller arası Recall farkı:     ", recall_aralik, "\n")
+cat("En yüksek Recall:                ", en_yuksek_recall_model,
+    "(", round(en_yuksek_recall_deger, 4), ")\n")
+```
+
+Veri setindeki yalnızca 31 pozitif örnek (%2.6), üç algoritma için ortak bir
+performans tavanı oluşturmuştur. Farklı algoritmik yaklaşımların — parametrik
+Lojistik Regresyon, kernel-temelli SVM ve mesafe-temelli KNN — yakın F1
+skorları üretmesi, performans farkının asıl belirleyicisinin algoritma seçimi
+değil, eğitim verisi büyüklüğü ve azınlık sınıfının temsil gücü olduğunu
+göstermektedir. Stres ve kaygı gibi psikolojik değişkenlerin Lojistik
+Regresyon katsayılarında yüksek mutlak değerler taşıması, bu değişkenlerin
+depresyon sınıflandırmasında merkezi rol oynadığını doğrulamaktadır.
+
+### Veri Setinin Sınırlılıkları
+
+1. **Ciddi sınıf dengesizliği:** 31 pozitif örnek klinik anlam taşıyan
+   bir model eğitmek için son derece yetersizdir.
+2. **Sentetik veri riski:** Veri eksik değer içermemekte ve sayısal
+   değişkenler çok düzgün aralıklar göstermektedir; gerçek alan verisi
+   olmayabilir.
+3. **Self-report biası:** Depresyon etiketi klinisyen tanısı değil,
+   öz-bildirime dayanıyor olabilir.
+4. **İçerik körü eksikliği:** Sosyal medya kullanımı yalnızca süre ve
+   platform ile ölçülmüştür; pasif/aktif kullanım, içerik türü
+   yansıtılmamıştır.
+
+### Gerçek Hayatta Kullanım
+
+Bu tür modeller:
+- Okul rehberlik sistemlerinde erken uyarı mekanizması
+- Ebeveyn/öğretmen değerlendiricilerinde destek aracı
+- Ruh sağlığı tarama programlarında ön eleme
+
+olarak kullanılabilir. **Klinik teşhis aracı olarak kullanılmamalı;**
+yüksek yanlış pozitif/negatif oranı göz önünde bulundurulmalıdır.
+
+---
+
+
